@@ -1,0 +1,61 @@
+workflows:
+  ios-testflight:
+    name: LB Gastro - TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    integrations:
+      app_store_connect: LB-CodeWorks
+
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.lbcodeworks.lbgastro
+
+    scripts:
+      - name: Preparar proyecto iOS
+        script: bash scripts/prepare-ios.sh
+
+      - name: Configurar identificador iOS
+        script: |
+          ruby -rxcodeproj <<'RUBY'
+          project = Xcodeproj::Project.open('ios/Runner.xcodeproj')
+          runner = project.targets.find { |t| t.name == 'Runner' }
+          runner.build_configurations.each do |config|
+            config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.lbcodeworks.lbgastro'
+            config.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Runner/Runner.entitlements'
+          end
+          Xcodeproj::Plist.write_to_path(
+            {'keychain-access-groups' => ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']},
+            'ios/Runner/Runner.entitlements'
+          )
+          project.save
+          RUBY
+
+      - name: Verificar codigo
+        script: flutter analyze
+
+      - name: Ejecutar pruebas
+        script: flutter test
+
+      - name: Configurar firma de Apple
+        script: xcode-project use-profiles
+
+      - name: Compilar iOS Release
+        script: |
+          flutter build ipa \
+            --release \
+            --build-number="$((PROJECT_BUILD_NUMBER + 5))" \
+            --export-options-plist="$HOME/export_options.plist"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
