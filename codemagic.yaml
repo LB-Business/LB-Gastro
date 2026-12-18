@@ -5,7 +5,7 @@ workflows:
     max_build_duration: 60
 
     integrations:
-      app_store_connect: LB-CodeWorks
+      app_store_connect: CodeMagic
 
     environment:
       flutter: stable
