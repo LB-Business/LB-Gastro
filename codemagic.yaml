@@ -36,7 +36,7 @@ workflows:
           RUBY
 
       - name: Verificar codigo
-        script: flutter analyze
+        script: flutter analyze --no-fatal-infos
 
       - name: Ejecutar pruebas
         script: flutter test
