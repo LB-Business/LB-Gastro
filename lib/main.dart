@@ -67,41 +67,39 @@ class AdminApp extends StatelessWidget{
     ),home:const AccountGate());
 }
 class AccountGate extends StatefulWidget{
-  const AccountGate({super.key});
+  const AccountGate({super.key,this.api,this.biometrics});
+  final OwnerApi? api;
+  final BiometricLogin? biometrics;
   @override State<AccountGate> createState()=>_AccountGateState();
 }
-class _AccountGateState extends State<AccountGate> with WidgetsBindingObserver{
-  final api=OwnerApi(),biometrics=BiometricLogin();
+class _AccountGateState extends State<AccountGate>{
+  late final OwnerApi api=widget.api??OwnerApi();
+  late final BiometricLogin biometrics=widget.biometrics??BiometricLogin();
   String? token,message;
-  bool biometricEnabled=false,ending=false;
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);}
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);super.dispose();}
-  @override void didChangeAppLifecycleState(AppLifecycleState state){
-    // A remembered account is locked on backgrounding; the data screen is removed.
-    if(state==AppLifecycleState.paused&&token!=null&&biometricEnabled&&!ending){
-      Navigator.of(context).popUntil((route)=>route.isFirst);
-      setState((){token=null;message=null;});
-    }
-  }
+  bool ending=false;
+  // The session remains only in memory while the process is alive.
+  // Backgrounding or opening Control/Notification Center does not sign out.
   Future<void> clearRemembered()async{try{await biometrics.clear();}catch(_){}}
   Future<void> expire()async{
     if(ending)return;
     ending=true;
+    if(mounted)Navigator.of(context).popUntil((route)=>route.isFirst);
     await clearRemembered();
     try{await OwnerPush.clearLocal().timeout(const Duration(seconds:5));}catch(_){}
-    if(mounted)setState((){token=null;biometricEnabled=false;message='Tu sesión venció. Ingresá de nuevo.';ending=false;});
+    if(mounted)setState((){token=null;message='Tu sesión venció. Ingresá de nuevo.';ending=false;});
   }
   Future<void> signOut()async{
     if(ending)return;
     ending=true;
     final old=token;
+    if(mounted)Navigator.of(context).popUntil((route)=>route.isFirst);
     await clearRemembered();
     try{await OwnerPush.clearLocal().timeout(const Duration(seconds:5));}catch(_){}
-    if(mounted)setState((){token=null;biometricEnabled=false;message=null;ending=false;});
+    if(mounted)setState((){token=null;message=null;ending=false;});
     if(old!=null){try{await api.logout(old);}catch(_){}}
   }
   @override Widget build(BuildContext context)=>token==null?
-    LoginScreen(api:api,biometrics:biometrics,message:message,onLogin:(v,remembered)=>setState((){token=v;biometricEnabled=remembered;message=null;})):
+    LoginScreen(api:api,biometrics:biometrics,message:message,onLogin:(v,_)=>setState((){token=v;message=null;})):
     OwnerHome(key:ValueKey(token),api:api,token:token!,onExpired:expire,onLogout:signOut);
 }
 class BrandMark extends StatelessWidget{
@@ -138,14 +136,34 @@ class LoginScreen extends StatefulWidget{
   final OwnerApi api;final BiometricLogin biometrics;final void Function(String,bool) onLogin;final String? message;
   @override State<LoginScreen> createState()=>_LoginScreenState();
 }
-class _LoginScreenState extends State<LoginScreen>{
+class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver{
   final user=TextEditingController(),password=TextEditingController();
   bool busy=false,hide=true,canUseBiometrics=false,remembered=false,enableBiometrics=false;
   String? error;
-  @override void initState(){super.initState();checkBiometrics();}
+  bool autoAttempted=false;
+  @override void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(checkBiometrics());
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.resumed)maybeAutoBiometric();
+  }
   Future<void> checkBiometrics()async{
     final available=await widget.biometrics.available(),saved=await widget.biometrics.enrolled();
-    if(mounted)setState((){canUseBiometrics=available;remembered=saved;enableBiometrics=saved&&available;});
+    if(!mounted)return;
+    setState((){canUseBiometrics=available;remembered=saved;enableBiometrics=saved&&available;});
+    maybeAutoBiometric();
+  }
+  void maybeAutoBiometric(){
+    if(!mounted||autoAttempted||busy||!canUseBiometrics||!remembered)return;
+    final state=WidgetsBinding.instance.lifecycleState;
+    if(state!=null&&state!=AppLifecycleState.resumed)return;
+    // Attempt once per new login screen. A cancellation stays on login,
+    // never loops when the biometric dialog itself changes app lifecycle.
+    autoAttempted=true;
+    if(user.text.isNotEmpty||password.text.isNotEmpty)return;
+    unawaited(biometricSignIn());
   }
   Future<void> clearSaved()async{
     // Called after a verified password login, to replace or revoke only this phone's saved session.
@@ -156,6 +174,7 @@ class _LoginScreenState extends State<LoginScreen>{
     }catch(_){}
   }
   Future<void> biometricSignIn()async{
+    autoAttempted=true;
     if(busy)return;
     setState((){busy=true;error=null;});
     try{
@@ -180,8 +199,9 @@ class _LoginScreenState extends State<LoginScreen>{
     }catch(_){if(mounted)setState(()=>error='No se pudo usar la biometría. Ingresá con tu contraseña.');}
     finally{if(mounted)setState(()=>busy=false);}
   }
-  @override void dispose(){user.dispose();password.dispose();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);user.dispose();password.dispose();super.dispose();}
   Future<void> login()async{
+    autoAttempted=true;
     if(busy)return;
     if(user.text.trim().isEmpty||password.text.isEmpty){setState(()=>error='Completá tu usuario y contraseña.');return;}
     setState((){busy=true;error=null;});
@@ -317,11 +337,17 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     load();
   }
   Future<void> startPush({bool ask=false})async{
-    if(pushLoading||!OwnerPush.configured)return;
-    if(mounted)setState(()=>pushLoading=true);
-    final ok=await push.start(ask:ask);
-    if(mounted){setState((){pushLoading=false;pushRegistered=ok;});
-      if(ask&&!ok)ScaffoldMessenger.of(context).showSnackBar(SnackBar(duration:const Duration(seconds:12),content:Text(push.lastError??'Revisa los permisos de notificaciones.')));
+    if(!mounted||!foreground||pushLoading||!OwnerPush.configured)return;
+    setState(()=>pushLoading=true);
+    bool ok=false;
+    try{ok=await push.start(ask:ask);}
+    catch(_){}
+    finally{
+      if(mounted){
+        setState((){pushLoading=false;pushRegistered=ok;});
+        if(ask&&!ok)ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content:Text(push.lastError??'No se pudieron habilitar los avisos.')));
+      }
     }
   }
   Future<void> loadNotifications({bool append=false,bool preserve=false})async{
@@ -360,6 +386,7 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
       const SizedBox(height:10),
       if(OwnerPush.configured)panel(Row(children:[Expanded(child:Text(pushRegistered?'Avisos del teléfono activos':'Recibí alertas aunque no tengas abierta la app')),if(!pushRegistered)OutlinedButton(onPressed:pushLoading?null:()=>startPush(ask:true),child:Text(pushLoading?'Activando…':'Activar'))])),
       if(!OwnerPush.configured)subtitle('El historial se actualiza al consultar. Avisos push pendientes de configurar.'),
+      if(OwnerPush.configured&&!pushRegistered&&!pushLoading&&push.lastError!=null)Padding(padding:const EdgeInsets.only(top:8),child:Text(push.lastError!,style:const TextStyle(color:red,fontSize:12))),
       const SizedBox(height:12),
       if(noticesLoading)const LinearProgressIndicator(minHeight:2),
       if(noticeError!=null)Text(noticeError!,style:const TextStyle(color:red)),
@@ -779,6 +806,7 @@ class _OwnerCashShiftsState extends State<OwnerCashShifts> with WidgetsBindingOb
         amount(diff<0?'Faltante de caja':diff>0?'Sobrante de caja':'Caja cuadrada',diff.abs(),strong:true,color:diff<0?red:diff>0?const Color(0xff986416):teal),
         if((s['closingNote']??'').toString().isNotEmpty)Text('Observación: ${s['closingNote']}',style:const TextStyle(color:muted))],
       if(!closed)const Text('El efectivo contado se registra al cerrar el turno.',style:TextStyle(color:muted,fontSize:12)),
+      shiftProductUnits(summarizeShiftProducts([s])),
       const SizedBox(height:8),Text('Recibido: ${localTime(s['receivedAt'] as String?)}',style:const TextStyle(color:muted,fontSize:11)),
     ]));
   }

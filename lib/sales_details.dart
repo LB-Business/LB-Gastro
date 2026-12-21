@@ -22,6 +22,58 @@ num _shiftRevenue(Map<String, dynamic> shift) =>
 bool _shiftClosed(Map<String, dynamic> shift) =>
     shift['closedAt'] != null && shift['countedCents'] is num;
 
+/// Only aggregate when all shifts have reconciled product detail from the API.
+List<Map<String,dynamic>>? summarizeShiftProducts(Iterable<Map<String,dynamic>> shifts){
+  final totals=<String,Map<String,dynamic>>{};
+  for(final shift in shifts){
+    final products=shift['products'];
+    if(products is! List)return null;
+    for(final raw in products){
+      if(raw is! Map<String,dynamic>)return null;
+      final name=raw['name'],category=raw['category'],units=raw['units'];
+      if(name is! String||category is! String||units is! int||units<1)return null;
+      // Delimiter cannot collide with either name or category, even if a
+      // business uses unusual characters in product names.
+      final key='${category.length}:$category$name';
+      final p=totals.putIfAbsent(key,()=>{'category':category,'name':name,'units':0});
+      p['units']=value(p,'units')+units;
+    }
+  }
+  final result=totals.values.toList();
+  int rank(String s)=>const {'Panchos':0,'Bebidas':1,'Helados':2}[s]??3;
+  result.sort((a,b){
+    final ac=a['category'] as String,bc=b['category'] as String;
+    final r=rank(ac).compareTo(rank(bc));
+    if(r!=0)return r;
+    final c=ac.compareTo(bc);
+    return c==0?(a['name'] as String).compareTo(b['name'] as String):c;
+  });
+  return result;
+}
+Widget shiftProductUnits(List<Map<String,dynamic>>? products){
+  return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    const Divider(color:line),
+    const Text('Unidades vendidas',style:TextStyle(color:navy,fontWeight:FontWeight.w800)),
+    const SizedBox(height:4),
+    if(products==null)
+      const Text('Pendiente de conciliar el detalle de ventas del turno. Actualizá cuando la caja termine de sincronizar.',style:TextStyle(color:muted,fontSize:12))
+    else if(products.isEmpty)
+      const Text('Sin productos vendidos.',style:TextStyle(color:muted,fontSize:12))
+    else
+      for(final category in products.map((p)=>p['category'] as String).toSet()) ...[
+        Padding(padding:const EdgeInsets.only(top:7,bottom:4),child:Row(children:[
+          Expanded(child:Text(category.isEmpty?'Otros':category,style:const TextStyle(color:teal,fontWeight:FontWeight.w800))),
+          Text('${products.where((p)=>p['category']==category).fold<num>(0,(sum,p)=>sum+value(p,'units'))} u.',style:const TextStyle(color:teal,fontWeight:FontWeight.w800)),
+        ])),
+        for(final product in products.where((p)=>p['category']==category))
+          Padding(padding:const EdgeInsets.only(left:7,bottom:3),child:Row(children:[
+            Expanded(child:Text(product['name'] as String,style:const TextStyle(fontSize:13))),
+            Text('${value(product,'units')} u.',style:const TextStyle(fontWeight:FontWeight.w700,fontSize:13)),
+          ])),
+      ],
+  ]);
+}
+
 /// Group actual synchronized cash sessions by configurable label AND schedule.
 /// Opening funds and cash movements never count as revenue.
 List<Map<String, dynamic>> summarizeSalesShifts(Iterable<Map<String, dynamic>> shifts) {
@@ -55,6 +107,9 @@ List<Map<String, dynamic>> summarizeSalesShifts(Iterable<Map<String, dynamic>> s
     } else {
       group['openCount'] = value(group, 'openCount') + 1;
     }
+  }
+  for(final group in groups.values){
+    group['products']=summarizeShiftProducts(rows(group['sessions']));
   }
   return groups.values.toList()..sort((a, b) {
     final time = a['startTime'].toString().compareTo(b['startTime'].toString());
@@ -213,6 +268,7 @@ class _SalesShiftBreakdownState extends State<SalesShiftBreakdown>
                       if ((s['closingNote'] ?? '').toString().trim().isNotEmpty)
                         Text('Observación: ${s['closingNote']}', style: const TextStyle(color: muted)),
                     ] else const Text('Arqueo pendiente.', style: TextStyle(color: muted)),
+                    shiftProductUnits(summarizeShiftProducts([s])),
                   ]));
               },
             )),
@@ -289,11 +345,12 @@ class _SalesShiftBreakdownState extends State<SalesShiftBreakdown>
                     amount('Faltantes en cierres', value(group, 'shortageCents'), color: red),
                     amount('Sobrantes en cierres', value(group, 'surplusCents'), color: const Color(0xff986416)),
                   ],
+                  shiftProductUnits(group['products'] as List<Map<String,dynamic>>?),
                 ]),
               ),
               const SizedBox(height: 8),
             ],
-            const Text('Los importes corresponden a los resúmenes sincronizados de caja. Pueden diferir de las ventas por fecha debido a turnos nocturnos, ventas sin turno, anulaciones posteriores al cierre o sincronización pendiente.',
+            const Text('Los importes y unidades corresponden a los resúmenes conciliados de caja. Pueden diferir de las ventas por fecha debido a turnos nocturnos, ventas sin turno, anulaciones posteriores al cierre o sincronización pendiente.',
               style: TextStyle(color: muted, fontSize: 12)),
           ],
         ],
