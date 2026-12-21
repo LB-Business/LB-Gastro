@@ -319,7 +319,7 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     if(mounted)setState(()=>pushLoading=true);
     final ok=await push.start(ask:ask);
     if(mounted){setState((){pushLoading=false;pushRegistered=ok;});
-      if(ask&&!ok)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('No se pudieron habilitar los avisos. Revisá permisos y conexión.')));
+      if(ask&&!ok)ScaffoldMessenger.of(context).showSnackBar(SnackBar(duration:const Duration(seconds:12),content:Text(push.lastError??'Revisa los permisos de notificaciones.')));
     }
   }
   Future<void> loadNotifications({bool append=false,bool preserve=false})async{

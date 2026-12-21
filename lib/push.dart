@@ -25,28 +25,28 @@ class OwnerPush {
   StreamSubscription<String>? _refresh;
   StreamSubscription<RemoteMessage>? _foreground,_opened;
   bool _disposed=false,_starting=false;
-  bool registered=false;
+  bool registered=false; String? lastError;
   Future<bool> start({bool ask=false})async{
     if(!configured||(!Platform.isAndroid&&!Platform.isIOS)||_disposed||_starting)return registered;
-    _starting=true;
+    _starting=true; lastError=null; var stage="Firebase";
     try{
       await _initialize();
       if(_disposed)return false;
       final m=FirebaseMessaging.instance;
-      final permission=ask?await m.requestPermission(alert:true,badge:true,sound:true):await m.getNotificationSettings();
+      stage="Permisos"; final permission=ask?await m.requestPermission(alert:true,badge:true,sound:true):await m.getNotificationSettings();
       if(_disposed)return false;
       if(![AuthorizationStatus.authorized,AuthorizationStatus.provisional].contains(permission.authorizationStatus))return false;
       if(Platform.isIOS){
-        String? apns;
-        for(var i=0;i<10&&apns==null&&!_disposed;i++){
+        stage="APNs"; String? apns;
+        for(var i=0;i<60&&apns==null&&!_disposed;i++){
           apns=await m.getAPNSToken();
           if(apns==null)await Future<void>.delayed(const Duration(milliseconds:500));
         }
-        if(apns==null||_disposed)return false;
+        if(apns==null||_disposed){lastError="APNs: Apple no entrego el token";return false;}
       }
-      final token=await m.getToken();
+      stage="FCM"; final token=await m.getToken();
       if(token==null||_disposed)return false;
-      await api.registerPush(session,token);
+      stage="VPS"; await api.registerPush(session,token);
       if(_disposed)return false;
       registered=true;
       if(Platform.isIOS)await m.setForegroundNotificationPresentationOptions(alert:true,badge:true,sound:true);
@@ -56,7 +56,7 @@ class OwnerPush {
       final message=await m.getInitialMessage();
       if(message!=null&&!_disposed)onEvent(true);
       return true;
-    }catch(_){return false;}finally{_starting=false;}
+    }on FirebaseException catch(e){lastError="$stage: ${e.code}";return false;} on ApiFailure catch(e){lastError="$stage: HTTP ${e.status}";return false;} catch(e){lastError="$stage: ${e.runtimeType}";return false;}finally{_starting=false;}
   }
   void dispose(){_disposed=true;_refresh?.cancel();_foreground?.cancel();_opened?.cancel();}
   static Future<void> clearLocal()async {
