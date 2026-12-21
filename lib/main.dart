@@ -332,7 +332,7 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
       setState((){
         unread=(d['unread'] as num?)?.toInt()??0;
         noticeBusiness=d['business']?.toString();
-        if(businessName==null)businessName=noticeBusiness;
+        businessName??=noticeBusiness;
         if(append){final ids=notices.map((n)=>n['id']).toSet();notices=[...notices,...incoming.where((n)=>ids.add(n['id']))];noticesPaged=true;}
         else if(preserve){final fresh={for(final n in incoming)n['id']:n};final oldIds=notices.map((n)=>n['id']).toSet();notices=[...incoming.where((n)=>!oldIds.contains(n['id'])),...notices.map((n)=>fresh[n['id']]??n)];}
         else{notices=incoming;noticesPaged=false;}
@@ -549,7 +549,7 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
       ]))
     );
   }
-  Widget panel(Widget child,{Color? background})=>Container(padding:const EdgeInsets.all(17),decoration:BoxDecoration(color:background??Colors.white,border:background==null?Border.all(color:line):null,borderRadius:BorderRadius.circular(22)),child:child);
+  Widget panel(Widget child,{Color? background})=>Material(color:background??Colors.white,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(22),side:background==null?const BorderSide(color:line):BorderSide.none),child:Padding(padding:const EdgeInsets.all(17),child:child));
   Widget title(String text)=>Text(text,style:const TextStyle(fontWeight:FontWeight.w800,fontSize:19,color:navy,letterSpacing:-.4));
   Widget subtitle(String text)=>Text(text,style:const TextStyle(fontSize:12,color:muted));
   Widget moneyValue(num amount,{double size=28,Color color=navy})=>FittedBox(fit:BoxFit.scaleDown,alignment:Alignment.centerLeft,child:Text(money(amount),style:TextStyle(fontSize:size,color:color,fontWeight:FontWeight.w900,letterSpacing:-.8)));
