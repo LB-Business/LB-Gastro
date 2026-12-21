@@ -17,6 +17,9 @@ try {
     if ($content -notmatch 'android.permission.INTERNET') {
         $content = $content -replace '<application', ('<uses-permission android:name="android.permission.INTERNET" />' + [Environment]::NewLine + '    <application')
     }
+    if ($content -notmatch 'android.permission.POST_NOTIFICATIONS') {
+        $content = $content -replace '<application', ('<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />' + [Environment]::NewLine + '    <application')
+    }
     $content = $content -replace 'android:label="[^"]*"', 'android:label="LB Gastro"'
     # local_auth requires a FragmentActivity and the biometric permission.
     if ($content -notmatch 'android.permission.USE_BIOMETRIC') {

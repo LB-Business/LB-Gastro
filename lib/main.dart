@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'api.dart';
 import 'biometrics.dart';
+import 'push.dart';
+import 'package:share_plus/share_plus.dart';
 
 const navy=Color(0xff0d2437),navyLight=Color(0xff18374b),mint=Color(0xff00b985),teal=Color(0xff007f60),paper=Color(0xfff3f7f7),ink=Color(0xff172c3a),muted=Color(0xff607785),line=Color(0xffdfe9eb),red=Color(0xffb54045);
 const months=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
@@ -84,6 +86,7 @@ class _AccountGateState extends State<AccountGate> with WidgetsBindingObserver{
     if(ending)return;
     ending=true;
     await clearRemembered();
+    try{await OwnerPush.clearLocal().timeout(const Duration(seconds:5));}catch(_){}
     if(mounted)setState((){token=null;biometricEnabled=false;message='Tu sesión venció. Ingresá de nuevo.';ending=false;});
   }
   Future<void> signOut()async{
@@ -91,6 +94,7 @@ class _AccountGateState extends State<AccountGate> with WidgetsBindingObserver{
     ending=true;
     final old=token;
     await clearRemembered();
+    try{await OwnerPush.clearLocal().timeout(const Duration(seconds:5));}catch(_){}
     if(mounted)setState((){token=null;biometricEnabled=false;message=null;ending=false;});
     if(old!=null){try{await api.logout(old);}catch(_){}}
   }
@@ -260,18 +264,25 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     if(orderNumber.isNotEmpty)'number':orderNumber,
   };
   Timer? timer;
+  late final OwnerPush push=OwnerPush(widget.api,widget.token,onEvent:(opened){if(!mounted)return;if(opened)changeTab(3);unawaited(loadNotifications());});
+  List<Map<String,dynamic>> notices=[];
+  int unread=0;
+  int? noticeBefore;
+  String? noticeError,noticeBusiness;
+  bool noticesLoading=false,noticesPaged=false,noticesLoaded=false,pushLoading=false,pushRegistered=false,exporting=false;
   DateTime get today=>serverDay??argentinaToday();
   DateTime get selected=>anchor??today;
   bool get general=>tab==0;
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);startPolling();load();}
-  @override void dispose(){timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
-  void startPolling(){timer?.cancel();timer=Timer.periodic(const Duration(seconds:15),(_){if(foreground&&!loading)load();});}
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);startPolling();load();unawaited(loadNotifications());unawaited(startPush());}
+  @override void dispose(){push.dispose();timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void startPolling(){timer?.cancel();timer=Timer.periodic(const Duration(seconds:15),(_){if(!foreground)return;if(tab!=3&&!loading)load();unawaited(loadNotifications(preserve:noticesPaged));});}
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     foreground=state==AppLifecycleState.resumed;
-    if(foreground){startPolling();load();}else{timer?.cancel();}
+    if(foreground){startPolling();load();if(tab!=3)unawaited(loadNotifications());if(!pushRegistered)unawaited(startPush());}else{timer?.cancel();}
   }
   void resetView(){epoch++;data=null;etag=null;error=null;checkedAt=null;loading=false;nextCursor=null;paged=false;moreLoading=false;pageError=null;}
   Future<void> load({bool force=false})async{
+    if(tab==3){await loadNotifications();return;}
     if(!mounted||!foreground||loading||moreLoading)return;
     if(orderTab&&paged&&!force)return;
     final e=epoch,requestedPeriod=period,requestedAnchor=anchor==null?null:dayKey(anchor!),requestedGeneral=general,requestedOrders=orderTab;
@@ -303,6 +314,81 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     setState((){tab=next;resetView();});
     load();
   }
+  Future<void> startPush({bool ask=false})async{
+    if(pushLoading||!OwnerPush.configured)return;
+    if(mounted)setState(()=>pushLoading=true);
+    final ok=await push.start(ask:ask);
+    if(mounted){setState((){pushLoading=false;pushRegistered=ok;});
+      if(ask&&!ok)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('No se pudieron habilitar los avisos. Revisá permisos y conexión.')));
+    }
+  }
+  Future<void> loadNotifications({bool append=false,bool preserve=false})async{
+    if(!mounted||!foreground||noticesLoading||(append&&noticeBefore==null))return;
+    setState(()=>noticesLoading=true);
+    try{
+      final d=await widget.api.notifications(widget.token,before:append?noticeBefore:null);
+      if(!mounted)return;
+      final incoming=rows(d['items']);
+      setState((){
+        unread=(d['unread'] as num?)?.toInt()??0;
+        noticeBusiness=d['business']?.toString();
+        if(businessName==null)businessName=noticeBusiness;
+        if(append){final ids=notices.map((n)=>n['id']).toSet();notices=[...notices,...incoming.where((n)=>ids.add(n['id']))];noticesPaged=true;}
+        else if(preserve){final fresh={for(final n in incoming)n['id']:n};final oldIds=notices.map((n)=>n['id']).toSet();notices=[...incoming.where((n)=>!oldIds.contains(n['id'])),...notices.map((n)=>fresh[n['id']]??n)];}
+        else{notices=incoming;noticesPaged=false;}
+        if(!preserve||append)noticeBefore=(d['nextBefore'] as num?)?.toInt();
+        noticesLoaded=true;noticeError=null;
+      });
+    }on ApiFailure catch(e){if(mounted){if(e.status==401){widget.onExpired();return;}setState(()=>noticeError=e.status==404?'Actualizá el backend a 0.8.0.':e.message);}}
+    catch(_){if(mounted)setState(()=>noticeError='No se pudieron cargar las notificaciones.');}
+    finally{if(mounted)setState(()=>noticesLoading=false);}
+  }
+  Future<void> markNotice(int id)async{
+    try{await widget.api.readNotification(widget.token,id);if(mounted){setState((){notices=notices.map((n)=>n['id']==id?{...n,'readAt':DateTime.now().toUtc().toIso8601String()}:n).toList();});await loadNotifications(preserve:noticesPaged);}}
+    on ApiFailure catch(e){if(e.status==401){widget.onExpired();return;}if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.message)));}
+  }
+  Future<void> markAllNotices()async{
+    if(notices.isEmpty)return;
+    try{await widget.api.readAllNotifications(widget.token,notices.first['id'] as int);await loadNotifications();}
+    on ApiFailure catch(e){if(e.status==401){widget.onExpired();return;}if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.message)));}
+  }
+  Widget notificationsContent()=>RefreshIndicator(onRefresh:()=>loadNotifications(),child:ListView(
+    padding:const EdgeInsets.fromLTRB(16,18,16,26),physics:const AlwaysScrollableScrollPhysics(),children:[
+      Row(children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[title('Notificaciones'),subtitle(noticeBusiness??businessName??'Mi negocio')])),if(unread>0)TextButton(onPressed:noticesLoading?null:markAllNotices,child:const Text('Marcar todas'))]),
+      const SizedBox(height:10),
+      if(OwnerPush.configured)panel(Row(children:[Expanded(child:Text(pushRegistered?'Avisos del teléfono activos':'Recibí alertas aunque no tengas abierta la app')),if(!pushRegistered)OutlinedButton(onPressed:pushLoading?null:()=>startPush(ask:true),child:Text(pushLoading?'Activando…':'Activar'))])),
+      if(!OwnerPush.configured)subtitle('El historial se actualiza al consultar. Avisos push pendientes de configurar.'),
+      const SizedBox(height:12),
+      if(noticesLoading)const LinearProgressIndicator(minHeight:2),
+      if(noticeError!=null)Text(noticeError!,style:const TextStyle(color:red)),
+      if(notices.isEmpty&&noticesLoaded)panel(const Column(children:[Icon(Icons.notifications_none,size:38,color:muted),SizedBox(height:10),Text('No hay notificaciones'),Text('Los avisos de stock de tu negocio aparecerán acá.',style:TextStyle(color:muted))])),
+      for(final n in notices)Padding(padding:const EdgeInsets.only(bottom:8),child:panel(ListTile(
+        contentPadding:EdgeInsets.zero,
+        leading:CircleAvatar(backgroundColor:const Color(0xffffe9df),child:Icon(n['kind']=='out_of_stock'?Icons.remove_shopping_cart_outlined:Icons.inventory_2_outlined,color:red)),
+        title:Text(n['title']?.toString()??'Aviso',style:TextStyle(fontWeight:n['readAt']==null?FontWeight.w900:FontWeight.w500)),
+        subtitle:Text('${n['message']}\n${localTime(n['createdAt']?.toString())}'),
+        trailing:n['readAt']==null?const Icon(Icons.circle,size:10,color:teal):null,
+        onTap:n['readAt']==null?()=>markNotice(n['id'] as int):null,
+      ))),
+      if(noticeBefore!=null)OutlinedButton(onPressed:noticesLoading?null:()=>loadNotifications(append:true),child:const Text('Cargar más')),
+    ]));
+  Future<void> exportOwnerExcel()async{
+    if(exporting)return;
+    final d=today;
+    final range=await showDateRangePicker(context:context,firstDate:DateTime(2000),lastDate:d,initialDateRange:DateTimeRange(start:DateTime(d.year,d.month),end:d),helpText:'Exportar ventas a Excel');
+    if(range==null||!mounted)return;
+    setState(()=>exporting=true);
+    try{
+      final from=dayKey(range.start),to=dayKey(range.end),bytes=await widget.api.exportExcel(widget.token,from,to);
+      if(!mounted)return;
+      final name='LB-Gastro-$from-$to.xlsx';
+      final box=context.findRenderObject() as RenderBox?;
+      await Share.shareXFiles([XFile.fromData(bytes,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',name:name)],fileNameOverrides:[name],sharePositionOrigin:box==null?null:box.localToGlobal(Offset.zero)&box.size);
+    }on ApiFailure catch(e){if(e.status==401){widget.onExpired();return;}if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.message)));}
+    catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('No se pudo compartir el Excel.')));}
+    finally{if(mounted)setState(()=>exporting=false);}
+  }
+
   Future<void> moreOrders() async {
     final cursor=nextCursor;
     if(cursor==null||moreLoading||loading)return;
@@ -421,6 +507,9 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     const SizedBox(height:3),
     Text('Último movimiento recibido: ${localTime(d['lastReceivedAt'] as String?)}',style:const TextStyle(color:muted,fontSize:11)),
   ]));
+  void openCashShifts(){
+    Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>OwnerCashShifts(api:widget.api,token:widget.token,onExpired:widget.onExpired)));
+  }
   @override Widget build(BuildContext context){
     final d=data;
     return Scaffold(
@@ -431,14 +520,15 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
         ])),
       ]),actions:[
         IconButton(tooltip:'Actualizar',onPressed:loading?null:()=>load(force:true),icon:const Icon(Icons.refresh_rounded)),
-        PopupMenuButton<String>(tooltip:'Cuenta',onSelected:(action)async{if(action=='logout'){widget.onLogout();}else if(await passwordDialog(context,widget.api,widget.token)&&mounted){widget.onLogout();}},itemBuilder:(context)=>const [PopupMenuItem(value:'password',child:Text('Cambiar contraseña')),PopupMenuItem(value:'logout',child:Text('Cerrar sesión'))]),
+        PopupMenuButton<String>(tooltip:'Cuenta',onSelected:(action)async{if(action=='shifts'){openCashShifts();}else if(action=='export'){await exportOwnerExcel();}else if(action=='logout'){widget.onLogout();}else if(await passwordDialog(context,widget.api,widget.token)&&mounted){widget.onLogout();}},itemBuilder:(context)=>const [PopupMenuItem(value:'shifts',child:Text('Turnos de caja')),PopupMenuItem(value:'export',child:Text('Exportar ventas a Excel')),PopupMenuItem(value:'password',child:Text('Cambiar contraseña')),PopupMenuItem(value:'logout',child:Text('Cerrar sesión'))]),
       ]),
-      bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:changeTab,destinations:const [
-        NavigationDestination(icon:Icon(Icons.dashboard_outlined),selectedIcon:Icon(Icons.dashboard_rounded),label:'General'),
-        NavigationDestination(icon:Icon(Icons.bar_chart_outlined),selectedIcon:Icon(Icons.bar_chart_rounded),label:'Ventas'),
-        NavigationDestination(icon:Icon(Icons.receipt_long_outlined),selectedIcon:Icon(Icons.receipt_long_rounded),label:'Pedidos'),
+      bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:changeTab,destinations:[
+        const NavigationDestination(icon:Icon(Icons.dashboard_outlined),selectedIcon:Icon(Icons.dashboard_rounded),label:'General'),
+        const NavigationDestination(icon:Icon(Icons.bar_chart_outlined),selectedIcon:Icon(Icons.bar_chart_rounded),label:'Ventas'),
+        const NavigationDestination(icon:Icon(Icons.receipt_long_outlined),selectedIcon:Icon(Icons.receipt_long_rounded),label:'Pedidos'),
+        NavigationDestination(icon:Badge(isLabelVisible:unread>0,label:Text(unread>99?'99+':'$unread'),child:const Icon(Icons.notifications_outlined)),selectedIcon:const Icon(Icons.notifications),label:'Avisos'),
       ]),
-      body:SafeArea(child:Column(children:[
+      body:SafeArea(child:tab==3?notificationsContent():Column(children:[
         if(tab==1)dateControls(),
         if(orderTab)orderControls(),
         if(loading)const LinearProgressIndicator(minHeight:2,color:mint),
@@ -449,6 +539,11 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
         ]))):RefreshIndicator(onRefresh:()=>load(force:true),child:ListView(
           padding:const EdgeInsets.fromLTRB(16,14,16,26),physics:const AlwaysScrollableScrollPhysics(),children:[
             status(d),
+            if(general)...[
+              const SizedBox(height:10),
+              OutlinedButton.icon(onPressed:openCashShifts,icon:const Icon(Icons.schedule_outlined),label:const Text('Resumen por turnos de caja')),
+              const SizedBox(height:10),
+            ],
             if(general)...overviewContent(d)else if(tab==1)...reportContent(d)else...ordersContent(d),
           ]))),
       ]))
@@ -609,5 +704,101 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
       for(final l in rows(o['lines']))ListTile(contentPadding:EdgeInsets.zero,title:Text('${l['quantity']} × ${l['name']}'),subtitle:Text('${money(value(l,'unitPriceCents'))} c/u${(l['notes']??'').toString().isEmpty?'':' · ${l['notes']}'}'),trailing:Text(money(value(l,'totalCents')))),
       const Divider(color:line),Text('Total ${money(value(o,'totalCents'))}',style:const TextStyle(fontSize:26,fontWeight:FontWeight.w900,color:navy)),
     ]))));
+  }
+}
+
+class OwnerCashShifts extends StatefulWidget {
+  const OwnerCashShifts({super.key,required this.api,required this.token,required this.onExpired});
+  final OwnerApi api;
+  final String token;
+  final VoidCallback onExpired;
+  @override State<OwnerCashShifts> createState()=>_OwnerCashShiftsState();
+}
+class _OwnerCashShiftsState extends State<OwnerCashShifts> with WidgetsBindingObserver{
+  DateTime? anchor,serverDay;
+  DateTime get today=>serverDay??argentinaToday();
+  DateTime get day=>anchor??today;
+  Map<String,dynamic>? data;
+  bool loading=false,foreground=true;
+  String? error;
+  int generation=0;
+  Timer? timer;
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);load();timer=Timer.periodic(const Duration(seconds:15),(_){if(foreground&&anchor==null&&!loading&&(ModalRoute.of(context)?.isCurrent??false))load();});}
+  @override void dispose(){timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void didChangeAppLifecycleState(AppLifecycleState state){foreground=state==AppLifecycleState.resumed;if(foreground&&!loading)load();}
+  Future<void> load()async{
+    if(!mounted)return;
+    final id=++generation,requested=dayKey(day);
+    setState(()=>loading=true);
+    try{
+      final result=await widget.api.cashShifts(widget.token,requested);
+      if(!mounted||id!=generation)return;
+      setState((){data=result;error=null;final parsed=DateTime.tryParse(result['serverDay'] as String? ??'');if(parsed!=null)serverDay=dateOnly(parsed);});
+    }on ApiFailure catch(e){
+      if(!mounted||id!=generation)return;
+      if(e.status==401){Navigator.of(context).pop();widget.onExpired();return;}
+      setState(()=>error=e.status==404?'Actualizá el backend para consultar los turnos.':e.message);
+    }catch(_){if(mounted&&id==generation)setState(()=>error='No pudimos consultar los turnos.');}
+    finally{if(mounted&&id==generation)setState(()=>loading=false);}
+  }
+  void choose(DateTime? d){
+    setState((){anchor=d==null||dayKey(d)==dayKey(today)?null:d;data=null;error=null;});
+    load();
+  }
+  String timeAt(Object? ms,{bool full=false}){
+    if(ms is! num)return '—';
+    final d=DateTime.fromMillisecondsSinceEpoch(ms.toInt(),isUtc:true).subtract(const Duration(hours:3));
+    String pad(int n)=>n.toString().padLeft(2,'0');
+    return '${full?'${pad(d.day)}/${pad(d.month)} · ':''}${pad(d.hour)}:${pad(d.minute)}';
+  }
+  Widget amount(String label,num n,{bool strong=false,Color? color})=>Padding(padding:const EdgeInsets.symmetric(vertical:4),child:Row(children:[
+    Expanded(child:Text(label,style:TextStyle(fontWeight:strong?FontWeight.w700:FontWeight.w400))),Text(money(n),style:TextStyle(fontWeight:strong?FontWeight.w800:FontWeight.w500,color:color??ink)),
+  ]));
+  Widget turn(Map<String,dynamic> s){
+    final closed=s['closedAt']!=null;
+    final revenue=value(s,'cashCents')+value(s,'cardCents')+value(s,'transferCents');
+    final expected=value(s,'openingCents')+value(s,'cashCents')+value(s,'cashInCents')-value(s,'cashOutCents');
+    final diff=value(s,'countedCents')-expected;
+    final overdue=!closed&&DateTime.now().millisecondsSinceEpoch>=value(s,'windowEnd');
+    return Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:Colors.white,border:Border.all(color:line),borderRadius:BorderRadius.circular(19)),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[Expanded(child:Text('${s['name']} · ${timeAt(s['windowStart'])}–${timeAt(s['windowEnd'])}',style:const TextStyle(fontWeight:FontWeight.w800,fontSize:17))),
+        Text(closed?'CERRADO':overdue?'PENDIENTE':'ABIERTO',style:TextStyle(fontWeight:FontWeight.w700,fontSize:11,color:overdue?red:teal))]),
+      Text('Responsable: ${s['responsible']}',style:const TextStyle(color:muted)),Text('Equipo: ${s['deviceId']}',style:const TextStyle(color:muted,fontSize:11)),
+      Text('Apertura ${timeAt(s['openedAt'],full:true)}${closed?' · Cierre ${timeAt(s['closedAt'],full:true)}':''}',style:const TextStyle(color:muted,fontSize:12)),
+      const Divider(),const Text('Ventas del turno',style:TextStyle(color:muted)),Text(money(revenue),style:const TextStyle(fontWeight:FontWeight.w900,fontSize:29,color:navy)),
+      Text('${value(s,'paidCount')} pedidos · ${value(s,'voidedCount')} anulados',style:const TextStyle(color:muted,fontSize:12)),
+      amount('Efectivo',value(s,'cashCents')),amount('Tarjeta',value(s,'cardCents')),amount('Transferencia',value(s,'transferCents')),
+      const Divider(),amount('Fondo inicial',value(s,'openingCents')),amount('Ingresos de caja',value(s,'cashInCents')),amount('Retiros de caja',value(s,'cashOutCents')),
+      amount('Efectivo esperado',expected,strong:true),
+      if(closed)...[amount('Efectivo contado',value(s,'countedCents')),
+        amount(diff<0?'Faltante de caja':diff>0?'Sobrante de caja':'Caja cuadrada',diff.abs(),strong:true,color:diff<0?red:diff>0?const Color(0xff986416):teal),
+        if((s['closingNote']??'').toString().isNotEmpty)Text('Observación: ${s['closingNote']}',style:const TextStyle(color:muted))],
+      if(!closed)const Text('El efectivo contado se registra al cerrar el turno.',style:TextStyle(color:muted,fontSize:12)),
+      const SizedBox(height:8),Text('Recibido: ${localTime(s['receivedAt'] as String?)}',style:const TextStyle(color:muted,fontSize:11)),
+    ]));
+  }
+  @override Widget build(BuildContext context){
+    final items=rows(data?['items']);
+    return Scaffold(appBar:AppBar(title:const Text('Turnos de caja'),actions:[IconButton(tooltip:'Actualizar',onPressed:loading?null:load,icon:const Icon(Icons.refresh))]),
+      body:SafeArea(child:Column(children:[
+        Padding(padding:const EdgeInsets.all(14),child:Row(children:[
+          IconButton(tooltip:'Día anterior',onPressed:()=>choose(DateTime(day.year,day.month,day.day-1)),icon:const Icon(Icons.chevron_left)),
+          Expanded(child:TextButton(onPressed:()async{
+            final selected=await showDatePicker(context:context,firstDate:DateTime(2020),lastDate:today,initialDate:day);
+            if(mounted&&selected!=null)choose(selected);
+          },child:Text(dayKey(day)==dayKey(today)?'Hoy · ${dateLabel(dayKey(day))}':dateLabel(dayKey(day)),style:const TextStyle(fontWeight:FontWeight.w800,fontSize:17)))),
+          IconButton(tooltip:'Día siguiente',onPressed:dayKey(day)==dayKey(today)?null:()=>choose(DateTime(day.year,day.month,day.day+1)),icon:const Icon(Icons.chevron_right)),
+        ])),
+        if(loading)const LinearProgressIndicator(minHeight:2),
+        Expanded(child:RefreshIndicator(onRefresh:load,child:ListView(padding:const EdgeInsets.fromLTRB(16,0,16,24),physics:const AlwaysScrollableScrollPhysics(),children:[
+          if(data!=null)Text(data!['business']?.toString()??'',style:const TextStyle(fontSize:18,fontWeight:FontWeight.w800)),
+          const Text('Cajas independientes · según el día de inicio del turno. Los cierres no se reescriben por anulaciones posteriores.',style:TextStyle(color:muted,fontSize:12)),
+          if(error!=null)...[const SizedBox(height:10),Text(error!,style:const TextStyle(color:red))],
+          const SizedBox(height:10),
+          if(data!=null&&items.isEmpty)const Text('Todavía no hay turnos sincronizados para este día.'),
+          ...items.map(turn),
+          if(data?['truncated']==true)const Text('Se muestran hasta 100 turnos de este día. Contactá a soporte para el histórico completo.'),
+        ]))),
+      ])));
   }
 }

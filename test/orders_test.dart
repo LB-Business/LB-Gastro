@@ -4,6 +4,7 @@ import 'package:lb_gastro_admin/main.dart';
 import 'package:lb_gastro_admin/api.dart';
 
 class PagedApi extends OwnerApi {
+  @override Future<Map<String,dynamic>> notifications(String token,{int? before}) async => {'business':'Un Panchito','items':[],'unread':0};
   final requests=<String?>[];
   @override Future<ReportReply> overview(String token,String? etag)async =>
     const ReportReply({'business':'Un Panchito','serverDay':'2026-12-17','today':{},'week':{},'month':{'from':'2026-12-01'},'projection':{}},'overview');

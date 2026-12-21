@@ -1,7 +1,7 @@
 name: lb_gastro_admin
 description: Aplicación de consulta para propietarios de LB Gastro.
 publish_to: none
-version: 0.6.2+5
+version: 0.10.1+14
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
@@ -9,6 +9,9 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  firebase_core: ^3.15.2
+  firebase_messaging: ^15.2.10
+  share_plus: ^10.1.4
   local_auth: ^2.3.0
   flutter_secure_storage: ^9.2.4
 dev_dependencies:
