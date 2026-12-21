@@ -63,6 +63,23 @@ workflows:
             'GASTRO_FCM_IOS_BUNDLE_ID' => firebase.fetch('BUNDLE_ID')
           }))
 
+          # LB_GASTRO_NATIVE_APNS
+          swift_path = 'ios/Runner/AppDelegate.swift'
+          swift = File.read(swift_path)
+
+          swift = "import FirebaseCore\nimport FirebaseMessaging\n" + swift
+
+          launch = /(didFinishLaunchingWithOptions\s+launchOptions:[\s\S]*?\)\s*->\s*Bool\s*\{)/
+
+          abort 'No se encontro el inicio de AppDelegate' unless swift.sub!(launch) { |m|
+            m + "\n    if FirebaseApp.app() == nil { FirebaseApp.configure() }\n    DispatchQueue.main.async { application.registerForRemoteNotifications() }\n"
+          }
+
+          abort 'AppDelegate ya tiene callback APNs' if swift.include?('didRegisterForRemoteNotificationsWithDeviceToken')
+
+          swift.sub!(/\}\s*\z/, "\n  override func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {\n    Messaging.messaging().apnsToken = deviceToken\n    super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)\n  }\n}\n")
+
+          File.write(swift_path, swift)
           project.save
           RUBY
 
