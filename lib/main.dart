@@ -6,6 +6,8 @@ import 'biometrics.dart';
 import 'push.dart';
 import 'package:share_plus/share_plus.dart';
 
+part 'sales_details.dart';
+
 const navy=Color(0xff0d2437),navyLight=Color(0xff18374b),mint=Color(0xff00b985),teal=Color(0xff007f60),paper=Color(0xfff3f7f7),ink=Color(0xff172c3a),muted=Color(0xff607785),line=Color(0xffdfe9eb),red=Color(0xffb54045);
 const months=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
 const shortMonths=['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
@@ -669,6 +671,14 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
   }
   List<Widget> reportContent(Map<String,dynamic> d)=>[
     revenueHero('Ventas registradas',d),
+    if(d['from'] is String && d['to'] is String)...[
+      const SizedBox(height:12),
+      SalesShiftBreakdown(
+        key:ValueKey("shifts:${d['from']}:${d['to']}"),
+        api:widget.api,token:widget.token,
+        from:d['from'] as String,to:d['to'] as String,onExpired:widget.onExpired,
+      ),
+    ],
     const SizedBox(height:12),
     Row(children:[Expanded(child:metric('Pedidos',value(d,'orderCount').toString(),Icons.receipt_long_outlined)),const SizedBox(width:10),Expanded(child:metric('Ticket promedio',money(value(d,'averageCents')),Icons.insights_outlined))]),
     const SizedBox(height:10),
@@ -695,15 +705,10 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     ];
   }
   void details(Map<String,dynamic> o){
-    showModalBottomSheet<void>(context:context,isScrollControlled:true,showDragHandle:true,backgroundColor:Colors.white,builder:(context)=>SafeArea(child:SizedBox(height:MediaQuery.sizeOf(context).height*.72,child:ListView(padding:const EdgeInsets.all(20),children:[
-      title('Pedido #${o['number'].toString().padLeft(3,'0')}'),const SizedBox(height:8),
-      Text('${localTime(o['createdAt'] as String?)} · ${o['payment']}'),
-      if((o['createdBy']??'').toString().isNotEmpty)Text('Caja: ${o['createdBy']}',style:const TextStyle(color:muted)),
-      if(o['status']=='voided')Padding(padding:const EdgeInsets.only(top:8),child:Text('Anulado: ${o['voidReason']??''}',style:const TextStyle(color:red,fontWeight:FontWeight.w700))),
-      const Divider(color:line),
-      for(final l in rows(o['lines']))ListTile(contentPadding:EdgeInsets.zero,title:Text('${l['quantity']} × ${l['name']}'),subtitle:Text('${money(value(l,'unitPriceCents'))} c/u${(l['notes']??'').toString().isEmpty?'':' · ${l['notes']}'}'),trailing:Text(money(value(l,'totalCents')))),
-      const Divider(color:line),Text('Total ${money(value(o,'totalCents'))}',style:const TextStyle(fontSize:26,fontWeight:FontWeight.w900,color:navy)),
-    ]))));
+    showModalBottomSheet<void>(
+      context:context,isScrollControlled:true,showDragHandle:true,backgroundColor:paper,
+      builder:(context)=>OwnerSaleTicket(business:businessName??'Mi negocio',order:o),
+    );
   }
 }
 
