@@ -19,19 +19,50 @@ workflows:
       - name: Preparar proyecto iOS
         script: bash scripts/prepare-ios.sh
 
-      - name: Configurar identificador iOS
+      - name: Configurar iOS y Firebase
         script: |
-          ruby -rxcodeproj <<'RUBY'
+          ruby -rxcodeproj -rjson -rfileutils <<'RUBY'
           project = Xcodeproj::Project.open('ios/Runner.xcodeproj')
           runner = project.targets.find { |t| t.name == 'Runner' }
+
           runner.build_configurations.each do |config|
             config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.lbcodeworks.lbgastro'
             config.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Runner/Runner.entitlements'
           end
-          Xcodeproj::Plist.write_to_path(
-            {'keychain-access-groups' => ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']},
-            'ios/Runner/Runner.entitlements'
-          )
+
+          entitlements_path = 'ios/Runner/Runner.entitlements'
+          entitlements = File.exist?(entitlements_path) ? Xcodeproj::Plist.read_from_path(entitlements_path) : {}
+
+          entitlements['keychain-access-groups'] ||= ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']
+          entitlements['aps-environment'] = 'production'
+
+          Xcodeproj::Plist.write_to_path(entitlements, entitlements_path)
+
+          info_path = 'ios/Runner/Info.plist'
+          info = Xcodeproj::Plist.read_from_path(info_path)
+          info['UIBackgroundModes'] = (Array(info['UIBackgroundModes']) + ['fetch', 'remote-notification']).uniq
+          Xcodeproj::Plist.write_to_path(info, info_path)
+
+          firebase = Xcodeproj::Plist.read_from_path('GoogleService-Info.plist')
+
+          abort 'Bundle ID de Firebase incorrecto' unless firebase['BUNDLE_ID'] == 'com.lbcodeworks.lbgastro'
+
+          FileUtils.cp('GoogleService-Info.plist', 'ios/Runner/GoogleService-Info.plist')
+
+          group = project.main_group.find_subpath('Runner', false)
+          ref = group.files.find { |f| f.path == 'GoogleService-Info.plist' }
+          ref ||= group.new_file('GoogleService-Info.plist')
+          runner.resources_build_phase.add_file_reference(ref, true)
+
+          File.write('firebase-public.json', JSON.pretty_generate({
+            'GASTRO_PUSH_ENABLED' => 'true',
+            'GASTRO_FCM_PROJECT_ID' => firebase.fetch('PROJECT_ID'),
+            'GASTRO_FCM_SENDER_ID' => firebase.fetch('GCM_SENDER_ID'),
+            'GASTRO_FCM_IOS_APP_ID' => firebase.fetch('GOOGLE_APP_ID'),
+            'GASTRO_FCM_IOS_API_KEY' => firebase.fetch('API_KEY'),
+            'GASTRO_FCM_IOS_BUNDLE_ID' => firebase.fetch('BUNDLE_ID')
+          }))
+
           project.save
           RUBY
 
@@ -48,6 +79,7 @@ workflows:
         script: |
           flutter build ipa \
             --release \
+            --dart-define-from-file=firebase-public.json \
             --build-number="$((PROJECT_BUILD_NUMBER + 5))" \
             --export-options-plist="$HOME/export_options.plist"
 
