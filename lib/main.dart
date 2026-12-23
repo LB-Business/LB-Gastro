@@ -7,6 +7,7 @@ import 'push.dart';
 import 'package:share_plus/share_plus.dart';
 
 part 'sales_details.dart';
+part 'inventory_details.dart';
 
 const navy=Color(0xff0d2437),navyLight=Color(0xff18374b),mint=Color(0xff00b985),teal=Color(0xff007f60),paper=Color(0xfff3f7f7),ink=Color(0xff172c3a),muted=Color(0xff607785),line=Color(0xffdfe9eb),red=Color(0xffb54045);
 const months=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
@@ -307,11 +308,11 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     if(tab==3){await loadNotifications();return;}
     if(!mounted||!foreground||loading||moreLoading)return;
     if(orderTab&&paged&&!force)return;
-    final e=epoch,requestedPeriod=period,requestedAnchor=anchor==null?null:dayKey(anchor!),requestedGeneral=general,requestedOrders=orderTab;
+    final e=epoch,requestedPeriod=period,requestedAnchor=anchor==null?null:dayKey(anchor!),requestedGeneral=general,requestedOrders=orderTab,requestedStock=tab==4;
     final filters=orderFilters;
     setState(()=>loading=true);
     try{
-      final reply=requestedOrders?await widget.api.orders(widget.token,filters):requestedGeneral?await widget.api.overview(widget.token,force?null:etag):
+      final reply=requestedStock?await widget.api.stock(widget.token):requestedOrders?await widget.api.orders(widget.token,filters):requestedGeneral?await widget.api.overview(widget.token,force?null:etag):
         await widget.api.report(widget.token,requestedPeriod,force?null:etag,anchor:requestedAnchor);
       if(!mounted||epoch!=e)return;
       setState((){
@@ -327,7 +328,7 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
     }on ApiFailure catch(ex){
       if(!mounted||epoch!=e)return;
       if(ex.status==401){widget.onExpired();return;}
-      setState(()=>error=ex.status==404?'Actualizá el backend de LB Gastro a la versión 0.6.0.':ex.message);
+      setState(()=>error=ex.status==404?'Actualizá el servidor de LB Gastro para habilitar esta consulta.':ex.message);
     }catch(_){if(mounted&&epoch==e)setState(()=>error='No pudimos actualizar la información.');}
     finally{if(mounted&&epoch==e)setState(()=>loading=false);}
   }
@@ -390,10 +391,10 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
       const SizedBox(height:12),
       if(noticesLoading)const LinearProgressIndicator(minHeight:2),
       if(noticeError!=null)Text(noticeError!,style:const TextStyle(color:red)),
-      if(notices.isEmpty&&noticesLoaded)panel(const Column(children:[Icon(Icons.notifications_none,size:38,color:muted),SizedBox(height:10),Text('No hay notificaciones'),Text('Los avisos de stock de tu negocio aparecerán acá.',style:TextStyle(color:muted))])),
+      if(notices.isEmpty&&noticesLoaded)panel(const Column(children:[Icon(Icons.notifications_none,size:38,color:muted),SizedBox(height:10),Text('No hay notificaciones'),Text('Los avisos de tu negocio aparecerán acá.',style:TextStyle(color:muted))])),
       for(final n in notices)Padding(padding:const EdgeInsets.only(bottom:8),child:panel(ListTile(
         contentPadding:EdgeInsets.zero,
-        leading:CircleAvatar(backgroundColor:const Color(0xffffe9df),child:Icon(n['kind']=='out_of_stock'?Icons.remove_shopping_cart_outlined:Icons.inventory_2_outlined,color:red)),
+        leading:CircleAvatar(backgroundColor:const Color(0xffffe9df),child:Icon(noticeIcon(n['kind']),color:red)),
         title:Text(n['title']?.toString()??'Aviso',style:TextStyle(fontWeight:n['readAt']==null?FontWeight.w900:FontWeight.w500)),
         subtitle:Text('${n['message']}\n${localTime(n['createdAt']?.toString())}'),
         trailing:n['readAt']==null?const Icon(Icons.circle,size:10,color:teal):null,
@@ -556,6 +557,7 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
         const NavigationDestination(icon:Icon(Icons.bar_chart_outlined),selectedIcon:Icon(Icons.bar_chart_rounded),label:'Ventas'),
         const NavigationDestination(icon:Icon(Icons.receipt_long_outlined),selectedIcon:Icon(Icons.receipt_long_rounded),label:'Pedidos'),
         NavigationDestination(icon:Badge(isLabelVisible:unread>0,label:Text(unread>99?'99+':'$unread'),child:const Icon(Icons.notifications_outlined)),selectedIcon:const Icon(Icons.notifications),label:'Avisos'),
+        const NavigationDestination(icon:Icon(Icons.inventory_2_outlined),selectedIcon:Icon(Icons.inventory_2),label:'Stock'),
       ]),
       body:SafeArea(child:tab==3?notificationsContent():Column(children:[
         if(tab==1)dateControls(),
@@ -567,13 +569,14 @@ class _OwnerHomeState extends State<OwnerHome> with WidgetsBindingObserver{
           ]
         ]))):RefreshIndicator(onRefresh:()=>load(force:true),child:ListView(
           padding:const EdgeInsets.fromLTRB(16,14,16,26),physics:const AlwaysScrollableScrollPhysics(),children:[
-            status(d),
+            if(tab!=4)status(d),
+            if(tab==4&&error!=null)Text('Sin conexión. Mostrando la última consulta.',style:const TextStyle(color:red)),
             if(general)...[
               const SizedBox(height:10),
               OutlinedButton.icon(onPressed:openCashShifts,icon:const Icon(Icons.schedule_outlined),label:const Text('Resumen por turnos de caja')),
               const SizedBox(height:10),
             ],
-            if(general)...overviewContent(d)else if(tab==1)...reportContent(d)else...ordersContent(d),
+            if(tab==4)...inventoryContent(d)else if(general)...overviewContent(d)else if(tab==1)...reportContent(d)else...ordersContent(d),
           ]))),
       ]))
     );

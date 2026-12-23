@@ -56,6 +56,7 @@ class OwnerApi {
     final query=Uri(queryParameters:{'period':period,'summaryOnly':'1',if(anchor!=null)'anchor':anchor}).query;
     return _request('GET','/v1/owner/report?$query',token:token,etag:etag);
   }
+  Future<ReportReply> stock(String token)=>_request('GET','/v1/owner/stock',token:token);
   Future<ReportReply> overview(String token,String? etag)=>
     _request('GET','/v1/owner/overview',token:token,etag:etag);
   Future<Map<String,dynamic>> cashShifts(String token,String day)async=>
