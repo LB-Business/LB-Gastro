@@ -1,0 +1,7 @@
+version: 1
+bundleID: com.lbcodeworks.lbgastro
+product: LBGastro
+infoPath: Xtool-Info.plist
+iconPath: LBGastro/Assets.xcassets/AppIcon.appiconset/Panchito-1024.png
+resources:
+  - LBGastro/PrivacyInfo.xcprivacy

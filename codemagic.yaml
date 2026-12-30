@@ -90,7 +90,7 @@ workflows:
         script: flutter test
 
       - name: Configurar firma de Apple
-        script: xcode-project use-profiles
+        script: xcode-project use-profiles --project ios/Runner.xcodeproj
 
       - name: Compilar iOS Release
         script: |
@@ -103,6 +103,56 @@ workflows:
     artifacts:
       - build/ios/ipa/*.ipa
 
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
+
+  ios-testflight-swift:
+    name: LB Gastro - Swift nativo (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    integrations:
+      app_store_connect: LB-CodeWorks
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.lbcodeworks.lbgastro
+      vars:
+        # Ajustar si ya hay un build de 0.11.0 con número superior.
+        BUILD_NUMBER_OFFSET: "15"
+    scripts:
+      - name: Verificar proyecto y resolver Firebase
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR/ios-native"
+          python3 scripts/validate-project.py
+          xcodebuild -list -project LBGastro.xcodeproj
+          xcodebuild -resolvePackageDependencies -project LBGastro.xcodeproj -scheme LBGastro
+      - name: Pruebas en simulador
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR/ios-native"
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,items in reversed(list(d.items())) if "iOS" in k for x in items if x["name"].startswith("iPhone")))')
+          mkdir -p build
+          xcodebuild test -project LBGastro.xcodeproj -scheme LBGastro -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" CODE_SIGNING_ALLOWED=NO -resultBundlePath "$PWD/build/test-results.xcresult"
+      - name: Configurar firma
+        script: xcode-project use-profiles --project ios-native/LBGastro.xcodeproj
+      - name: Compilar IPA
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR/ios-native"
+          [[ "$PROJECT_BUILD_NUMBER" =~ ^[0-9]+$ ]]
+          [[ "$BUILD_NUMBER_OFFSET" =~ ^[0-9]+$ ]]
+          VERSION=$((PROJECT_BUILD_NUMBER + BUILD_NUMBER_OFFSET))
+          mkdir -p build/ipa
+          xcodebuild archive -project LBGastro.xcodeproj -scheme LBGastro -configuration Release -destination 'generic/platform=iOS' -archivePath "$PWD/build/LBGastro.xcarchive" CURRENT_PROJECT_VERSION="$VERSION"
+          xcodebuild -exportArchive -archivePath "$PWD/build/LBGastro.xcarchive" -exportOptionsPlist "$HOME/export_options.plist" -exportPath "$PWD/build/ipa"
+    artifacts:
+      - ios-native/build/ipa/*.ipa
+      - ios-native/build/test-results.xcresult
     publishing:
       app_store_connect:
         auth: integration
